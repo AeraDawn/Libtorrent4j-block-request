@@ -51,10 +51,19 @@ void request_blocks(lt::session_handle const& ses, lt::torrent_handle const& th,
         if (int(cands.size()) > peers) cands.resize(std::size_t(peers));
 
         for (auto* p : cands) {
+            // Blocks this peer already has on order (asked for, or queued to ask): asking again
+            // would only make it send the same block twice, and Riptide asks once a second
+            // while it waits.
+            auto const queued = [p](lt::piece_block const& pb) {
+                auto const has = [&pb](lt::aux::pending_block const& q) { return q.block == pb; };
+                auto const& dq = p->download_queue();
+                auto const& rq = p->request_queue();
+                return std::any_of(dq.begin(), dq.end(), has) || std::any_of(rq.begin(), rq.end(), has);
+            };
             bool added = false;
             for (int b = first; b < last; ++b) {
                 lt::piece_block const pb(pi, b);
-                if (picker.is_finished(pb) || picker.is_downloaded(pb)) continue;
+                if (picker.is_finished(pb) || picker.is_downloaded(pb) || queued(pb)) continue;
                 if (p->add_request(pb, lt::aux::peer_connection::time_critical | lt::aux::peer_connection::busy))
                     added = true;
             }
