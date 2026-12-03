@@ -75,7 +75,7 @@ jobs:
           ${BOOST_ROOT}/b2 -j4 --user-config=config/${{ matrix.jam }} variant=release toolset=${{ matrix.toolset }} target-os=android location=bin/release/android/${{ matrix.abi }}
           $T/bin/llvm-strip --strip-unneeded -x bin/release/android/${{ matrix.abi }}/libtorrent4j.so
           ls -l bin/release/android/${{ matrix.abi }}/libtorrent4j.so
-          $T/bin/llvm-nm -D bin/release/android/${{ matrix.abi }}/libtorrent4j.so | grep RiptideExtra_requestBlocks
+          $T/bin/llvm-nm -D bin/release/android/${{ matrix.abi }}/libtorrent4j.so | grep -E "RiptideExtra_request(Blocks|Range)"
       - uses: actions/upload-artifact@v4
         with:
           name: android-${{ matrix.abi }}
@@ -125,7 +125,7 @@ jobs:
         run: |
           VS="$(vswhere -latest -property installationPath)"
           DB="$(ls "$VS"/VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe | head -1)"
-          "$DB" -exports lt4j/out/libtorrent4j.dll | grep RiptideExtra_requestBlocks
+          "$DB" -exports lt4j/out/libtorrent4j.dll | grep -E "RiptideExtra_request(Blocks|Range)"
       - uses: actions/upload-artifact@v4
         with:
           name: windows-x86_64
@@ -154,7 +154,7 @@ jobs:
           cmake --build build --parallel 4
           strip --strip-unneeded -x build/libtorrent4j.so
           ls -l build/libtorrent4j.so
-          nm -D build/libtorrent4j.so | grep RiptideExtra_requestBlocks
+          nm -D build/libtorrent4j.so | grep -E "RiptideExtra_request(Blocks|Range)"
       - uses: actions/upload-artifact@v4
         with:
           name: linux-x86_64
