@@ -56,7 +56,7 @@ jobs:
           export CC=$T/bin/${{ matrix.clang }}-clang AR=$T/bin/llvm-ar LD=$T/bin/ld RANLIB=$T/bin/llvm-ranlib
           wget -nv -O openssl.tar.gz https://www.openssl.org/source/openssl-${OPENSSL_VERSION}.tar.gz
           tar xzf openssl.tar.gz && cd openssl-${OPENSSL_VERSION}
-          ./Configure ${{ matrix.ssl }} ${OPENSSL_NO_OPTS} -fPIC --prefix=${PWD}/../openssl
+          ./Configure ${{ matrix.ssl }} ${OPENSSL_NO_OPTS} -fPIC --prefix=${PWD}/../openssl --libdir=lib
           make -j4 &> /dev/null && make install_sw &> /dev/null
       - name: build libtorrent4j.so
         run: |
@@ -97,9 +97,10 @@ jobs:
           7z x -y -bd boost.7z "boost_${BOOST_VERSION}/boost" > /dev/null || true
           [ -f boost_${BOOST_VERSION}/boost/version.hpp ] || 7z x -y -bd boost.7z > /dev/null
           ls boost_${BOOST_VERSION}/boost/version.hpp
+      # Chocolatey's OpenSSL installer also hung; vcpkg (on the runner already) builds it.
       - name: openssl
-        timeout-minutes: 15
-        run: choco install openssl -y --no-progress
+        timeout-minutes: 30
+        run: C:\vcpkg\vcpkg.exe install openssl:x64-windows-static --no-print-usage
       - name: build
         timeout-minutes: 60
         shell: bash
@@ -107,6 +108,7 @@ jobs:
           cd lt4j
           B="$(cygpath -m "$GITHUB_WORKSPACE/boost_${BOOST_VERSION}")"
           cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=17 -DBOOST_ROOT="$B" -DBoost_INCLUDE_DIR="$B" -DBoost_NO_SYSTEM_PATHS=ON \
+            -DOPENSSL_ROOT_DIR=C:/vcpkg/installed/x64-windows-static -DOPENSSL_USE_STATIC_LIBS=ON \
             -B build -G "Visual Studio 17 2022" -A x64 swig
           cmake --build build --config Release --parallel 4
           ls -l build/Release/torrent4j.dll
