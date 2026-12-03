@@ -17,8 +17,8 @@ is waiting on are the first ones to arrive. Nothing else in libtorrent or libtor
 ## Builds
 
 Every push builds Android (armeabi-v7a, arm64-v8a, x86, x86_64) and Windows x86_64, and checks
-that the new function is exported. Pushing a tag such as `2.1.0-39-riptide.1` also publishes
-that version, with the same artifact names as upstream, to the `maven` branch:
+that the new function is exported, then publishes the version in `VERSION` (with the same
+artifact names as upstream) to the `maven` branch, unless it's already there:
 
 ```kotlin
 // settings.gradle.kts
