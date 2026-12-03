@@ -48,6 +48,9 @@ jobs:
           # Build for Android 7 (API 24), the app's minimum, instead of upstream's API 28: a
           # library built for 28 may call functions Android 7-8 don't have.
           sed -i 's/android\(eabi\)\?28-clang/android\124-clang/' lt4j/swig/config/android-*-config.jam
+          # std::aligned_alloc only exists from API 28: have Boost.Asio use its fallback.
+          sed -i 's/^\( *\)<cxxflags>-DANDROID$/\1<cxxflags>-DANDROID\n\1<cxxflags>-DBOOST_ASIO_DISABLE_STD_ALIGNED_ALLOC/' lt4j/swig/config/android-*-config.jam
+          grep -c BOOST_ASIO_DISABLE_STD_ALIGNED_ALLOC lt4j/swig/config/android-*-config.jam
           grep -h "clang++" lt4j/swig/config/android-*-config.jam
       - name: boost, ndk, openssl
         run: |
