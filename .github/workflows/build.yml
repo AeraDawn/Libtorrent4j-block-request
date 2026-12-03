@@ -132,8 +132,37 @@ jobs:
           path: lt4j/out/libtorrent4j.dll
           retention-days: 7
 
+  # For Riptide's Linux CI test (stream-check), so the tests run this native code too.
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with: { path: riptide }
+      - name: get libtorrent4j (with libtorrent)
+        run: |
+          git clone -q https://github.com/aldenml/libtorrent4j.git lt4j
+          cd lt4j && git checkout -q $LT4J_COMMIT && git submodule update --init --recursive --depth 1 -q
+          cp ../riptide/patch/riptide_jni.cpp swig/
+          sed -i 's/    libtorrent_jni.cpp)/    libtorrent_jni.cpp\n    riptide_jni.cpp)/' swig/CMakeLists.txt
+          grep -q riptide_jni swig/CMakeLists.txt
+      - name: packages
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libboost-all-dev libssl-dev ninja-build > /dev/null
+      - name: build
+        run: |
+          cd lt4j
+          cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=17 -B build -G Ninja swig
+          cmake --build build --parallel 4
+          strip --strip-unneeded -x build/libtorrent4j.so
+          ls -l build/libtorrent4j.so
+          nm -D build/libtorrent4j.so | grep RiptideExtra_requestBlocks
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-x86_64
+          path: lt4j/build/libtorrent4j.so
+          retention-days: 7
+
   publish:
-    needs: [ android, windows ]
+    needs: [ android, windows, linux ]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
@@ -153,6 +182,7 @@ jobs:
             mkdir -p swig/bin/release/android/$abi && cp ../natives/android-$abi/libtorrent4j.so swig/bin/release/android/$abi/
           done
           mkdir -p swig/bin/release/windows/x86_64 && cp ../natives/windows-x86_64/libtorrent4j.dll swig/bin/release/windows/x86_64/
+          mkdir -p swig/bin/release/linux/x86_64 && cp ../natives/linux-x86_64/libtorrent4j.so swig/bin/release/linux/x86_64/
           sed -i "s/^version = .*/version = \"$VERSION\"/" build.gradle.kts
           cat >> build.gradle.kts <<'EOF'
 
@@ -160,7 +190,7 @@ jobs:
           tasks.withType<Sign>().configureEach { enabled = false }
           publishing { repositories { maven { name = "riptide"; url = uri(layout.buildDirectory.dir("repo")) } } }
           EOF
-          for p in MavenJava MavenWindows MavenAndroidArm MavenAndroidArm64 MavenAndroidX86 MavenAndroidX64; do
+          for p in MavenJava MavenWindows MavenLinux MavenAndroidArm MavenAndroidArm64 MavenAndroidX86 MavenAndroidX64; do
             T="$T publish${p}PublicationToRiptideRepository"
           done
           ./gradlew -q $T

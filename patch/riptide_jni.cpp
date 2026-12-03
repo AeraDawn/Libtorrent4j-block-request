@@ -33,7 +33,9 @@ void request_blocks(lt::session_handle const& ses, lt::torrent_handle const& th,
     if (!impl) return;
     boost::asio::post(impl->get_context(), [th, piece, first, count, peers]() {
         auto t = th.native_handle();
-        if (!t || !t->has_picker()) return;
+        if (!t || !t->has_picker() || !t->valid_metadata()) return;
+        // An index outside the torrent would be undefined behaviour in the picker, not an error.
+        if (piece < 0 || piece >= t->torrent_file().num_pieces()) return;
         lt::piece_index_t const pi(piece);
         auto& picker = t->picker();
         int const blocks = picker.blocks_in_piece(pi);
