@@ -29,10 +29,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { abi: armeabi-v7a, clang: armv7a-linux-androideabi28, ssl: "linux-armv4 -march=armv7-a -mfpu=neon", jam: android-arm-config.jam, toolset: clang-linux-arm }
-          - { abi: arm64-v8a, clang: aarch64-linux-android28, ssl: "linux-aarch64 -march=armv8-a+crypto", jam: android-arm64-config.jam, toolset: clang-arm64 }
-          - { abi: x86, clang: i686-linux-android28, ssl: "linux-elf", jam: android-x86-config.jam, toolset: clang-x86 }
-          - { abi: x86_64, clang: x86_64-linux-android28, ssl: "linux-x86_64", jam: android-x86_64-config.jam, toolset: clang-x86_64 }
+          - { abi: armeabi-v7a, clang: armv7a-linux-androideabi24, ssl: "linux-armv4 -march=armv7-a -mfpu=neon", jam: android-arm-config.jam, toolset: clang-linux-arm }
+          - { abi: arm64-v8a, clang: aarch64-linux-android24, ssl: "linux-aarch64 -march=armv8-a+crypto", jam: android-arm64-config.jam, toolset: clang-arm64 }
+          - { abi: x86, clang: i686-linux-android24, ssl: "linux-elf", jam: android-x86-config.jam, toolset: clang-x86 }
+          - { abi: x86_64, clang: x86_64-linux-android24, ssl: "linux-x86_64", jam: android-x86_64-config.jam, toolset: clang-x86_64 }
     steps:
       - uses: actions/checkout@v5
         with: { path: riptide }
@@ -45,6 +45,10 @@ jobs:
           cp riptide/patch/riptide_jni.cpp lt4j/swig/
           sed -i 's/^\t libtorrent_jni.cpp$/\t libtorrent_jni.cpp\n\t riptide_jni.cpp/' lt4j/swig/Jamfile
           grep -q riptide_jni lt4j/swig/Jamfile
+          # Build for Android 7 (API 24), the app's minimum, instead of upstream's API 28: a
+          # library built for 28 may call functions Android 7-8 don't have.
+          sed -i 's/android\(eabi\)\?28-clang/android\124-clang/' lt4j/swig/config/android-*-config.jam
+          grep -h "clang++" lt4j/swig/config/android-*-config.jam
       - name: boost, ndk, openssl
         run: |
           cd lt4j
