@@ -1,0 +1,169 @@
+name: build
+
+# libtorrent4j built from source with Riptide's addition (patch/). Every push builds and checks
+# the natives; pushing a tag (e.g. 2.1.0-39-riptide.1) also publishes that version as a Maven
+# repository on the `maven` branch, which Riptide downloads from.
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ "*-riptide.*" ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  LT4J_COMMIT: da7d2403f06a0939bc2c51a88e67a6c4a85512ef   # libtorrent4j 2.1.0-39
+  BOOST_DOT_VERSION: "1.90.0"
+  BOOST_VERSION: "1_90_0"
+  NDK_VERSION: "r29"
+  OPENSSL_VERSION: "3.5.5"
+  OPENSSL_NO_OPTS: "no-deprecated no-shared no-makedepend no-static-engine no-stdio no-posix-io no-threads no-ui-console no-zlib no-zlib-dynamic -fno-strict-aliasing -fvisibility=hidden -O3"
+
+jobs:
+
+  android:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { abi: armeabi-v7a, clang: armv7a-linux-androideabi28, ssl: "linux-armv4 -march=armv7-a -mfpu=neon", jam: android-arm-config.jam, toolset: clang-linux-arm }
+          - { abi: arm64-v8a, clang: aarch64-linux-android28, ssl: "linux-aarch64 -march=armv8-a+crypto", jam: android-arm64-config.jam, toolset: clang-arm64 }
+          - { abi: x86, clang: i686-linux-android28, ssl: "linux-elf", jam: android-x86-config.jam, toolset: clang-x86 }
+          - { abi: x86_64, clang: x86_64-linux-android28, ssl: "linux-x86_64", jam: android-x86_64-config.jam, toolset: clang-x86_64 }
+    steps:
+      - uses: actions/checkout@v5
+        with: { path: riptide }
+      - name: get libtorrent4j (with libtorrent)
+        run: |
+          git clone -q https://github.com/aldenml/libtorrent4j.git lt4j
+          cd lt4j && git checkout -q $LT4J_COMMIT && git submodule update --init --recursive --depth 1 -q
+      - name: add the patch
+        run: |
+          cp riptide/patch/riptide_jni.cpp lt4j/swig/
+          sed -i 's/^\t libtorrent_jni.cpp$/\t libtorrent_jni.cpp\n\t riptide_jni.cpp/' lt4j/swig/Jamfile
+          grep -q riptide_jni lt4j/swig/Jamfile
+      - name: boost, ndk, openssl
+        run: |
+          cd lt4j
+          wget -nv -O boost.tar.gz https://archives.boost.io/release/${BOOST_DOT_VERSION}/source/boost_${BOOST_VERSION}.tar.gz
+          tar xzf boost.tar.gz && mv boost_${BOOST_VERSION} boost && (cd boost && ./bootstrap.sh > /dev/null)
+          wget -nv -O ndk.zip https://dl.google.com/android/repository/android-ndk-${NDK_VERSION}-linux.zip
+          unzip -qq ndk.zip && mv android-ndk-${NDK_VERSION} android-ndk
+          T="${PWD}/android-ndk/toolchains/llvm/prebuilt/linux-x86_64"
+          export CC=$T/bin/${{ matrix.clang }}-clang AR=$T/bin/llvm-ar LD=$T/bin/ld RANLIB=$T/bin/llvm-ranlib
+          wget -nv -O openssl.tar.gz https://www.openssl.org/source/openssl-${OPENSSL_VERSION}.tar.gz
+          tar xzf openssl.tar.gz && cd openssl-${OPENSSL_VERSION}
+          ./Configure ${{ matrix.ssl }} ${OPENSSL_NO_OPTS} -fPIC --prefix=${PWD}/../openssl
+          make -j4 &> /dev/null && make install_sw &> /dev/null
+      - name: build libtorrent4j.so
+        run: |
+          cd lt4j
+          T="${PWD}/android-ndk/toolchains/llvm/prebuilt/linux-x86_64"
+          export ANDROID_TOOLCHAIN=$T BOOST_ROOT=${PWD}/boost OPENSSL_ROOT=${PWD}/openssl LIBTORRENT_ROOT=${PWD}/swig/deps/libtorrent
+          export CXX=$T/bin/${{ matrix.clang }}-clang++ CC=$T/bin/${{ matrix.clang }}-clang AR=$T/bin/llvm-ar LD=$T/bin/ld RANLIB=$T/bin/llvm-ranlib
+          cd swig
+          ${BOOST_ROOT}/b2 -j4 --user-config=config/${{ matrix.jam }} variant=release toolset=${{ matrix.toolset }} target-os=android location=bin/release/android/${{ matrix.abi }}
+          $T/bin/llvm-strip --strip-unneeded -x bin/release/android/${{ matrix.abi }}/libtorrent4j.so
+          ls -l bin/release/android/${{ matrix.abi }}/libtorrent4j.so
+          $T/bin/llvm-nm -D bin/release/android/${{ matrix.abi }}/libtorrent4j.so | grep RiptideExtra_requestBlocks
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-${{ matrix.abi }}
+          path: lt4j/swig/bin/release/android/${{ matrix.abi }}/libtorrent4j.so
+          retention-days: 7
+
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v5
+        with: { path: riptide }
+      - name: get libtorrent4j (with libtorrent)
+        shell: bash
+        run: |
+          git clone -q https://github.com/aldenml/libtorrent4j.git lt4j
+          cd lt4j && git checkout -q $LT4J_COMMIT && git submodule update --init --recursive --depth 1 -q
+          cp ../riptide/patch/riptide_jni.cpp swig/
+          sed -i 's/    libtorrent_jni.cpp)/    libtorrent_jni.cpp\n    riptide_jni.cpp)/' swig/CMakeLists.txt
+          grep -q riptide_jni swig/CMakeLists.txt
+      # libtorrent only needs Boost's headers. The Chocolatey Boost installer can hang for an
+      # hour, so take the headers straight from the release archive instead.
+      - name: boost headers
+        shell: bash
+        run: |
+          curl -sSL -o boost.7z https://archives.boost.io/release/${BOOST_DOT_VERSION}/source/boost_${BOOST_VERSION}.7z
+          7z x -y -bd boost.7z "boost_${BOOST_VERSION}/boost" > /dev/null || true
+          [ -f boost_${BOOST_VERSION}/boost/version.hpp ] || 7z x -y -bd boost.7z > /dev/null
+          ls boost_${BOOST_VERSION}/boost/version.hpp
+      - name: openssl
+        timeout-minutes: 15
+        run: choco install openssl -y --no-progress
+      - name: build
+        timeout-minutes: 60
+        shell: bash
+        run: |
+          cd lt4j
+          B="$(cygpath -m "$GITHUB_WORKSPACE/boost_${BOOST_VERSION}")"
+          cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=17 -DBOOST_ROOT="$B" -DBoost_INCLUDE_DIR="$B" -DBoost_NO_SYSTEM_PATHS=ON \
+            -B build -G "Visual Studio 17 2022" -A x64 swig
+          cmake --build build --config Release --parallel 4
+          ls -l build/Release/torrent4j.dll
+          mkdir -p out && cp build/Release/torrent4j.dll out/libtorrent4j.dll
+      - name: check the export
+        shell: bash
+        run: |
+          VS="$(vswhere -latest -property installationPath)"
+          DB="$(ls "$VS"/VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe | head -1)"
+          "$DB" -exports lt4j/out/libtorrent4j.dll | grep RiptideExtra_requestBlocks
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x86_64
+          path: lt4j/out/libtorrent4j.dll
+          retention-days: 7
+
+  publish:
+    needs: [ android, windows ]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with: { path: riptide }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: actions/download-artifact@v4
+        with: { path: natives }
+      - name: package
+        run: |
+          VERSION="${GITHUB_REF_NAME}"
+          case "$VERSION" in *-riptide.*) ;; *) VERSION="0.0.0-check";; esac
+          echo "VERSION=$VERSION" >> $GITHUB_ENV
+          git clone -q https://github.com/aldenml/libtorrent4j.git lt4j
+          cd lt4j && git checkout -q $LT4J_COMMIT
+          cp ../riptide/patch/RiptideExtra.java src/main/java/org/libtorrent4j/swig/
+          for abi in armeabi-v7a arm64-v8a x86 x86_64; do
+            mkdir -p swig/bin/release/android/$abi && cp ../natives/android-$abi/libtorrent4j.so swig/bin/release/android/$abi/
+          done
+          mkdir -p swig/bin/release/windows/x86_64 && cp ../natives/windows-x86_64/libtorrent4j.dll swig/bin/release/windows/x86_64/
+          sed -i "s/^version = .*/version = \"$VERSION\"/" build.gradle.kts
+          cat >> build.gradle.kts <<'EOF'
+
+          // Riptide: no signing, and publish to a plain folder that becomes the `maven` branch.
+          tasks.withType<Sign>().configureEach { enabled = false }
+          publishing { repositories { maven { name = "riptide"; url = uri(layout.buildDirectory.dir("repo")) } } }
+          EOF
+          for p in MavenJava MavenWindows MavenAndroidArm MavenAndroidArm64 MavenAndroidX86 MavenAndroidX64; do
+            T="$T publish${p}PublicationToRiptideRepository"
+          done
+          ./gradlew -q $T
+          find build/repo -name "*.jar" -exec ls -l {} \;
+          unzip -l build/repo/org/libtorrent4j/libtorrent4j/$VERSION/libtorrent4j-$VERSION.jar | grep RiptideExtra
+      - name: publish to the maven branch
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          git clone -q --branch maven "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" site \
+            || (git init -q -b maven site && cd site && git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git")
+          cp -r lt4j/build/repo/. site/
+          cd site
+          git config user.name "github-actions[bot]" && git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A && git commit -q -m "Publish $VERSION" && git push -q origin maven
