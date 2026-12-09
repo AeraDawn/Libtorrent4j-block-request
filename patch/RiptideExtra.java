@@ -20,4 +20,25 @@ public final class RiptideExtra {
     public static void requestRange(session_handle session, torrent_handle handle, int piece, int first, int count, int peers, int overlap) {
         requestRange(session_handle.getCPtr(session), torrent_handle.getCPtr(handle), piece, first, count, peers, overlap);
     }
+
+    private static native void requestSpan(long session, long handle, int piece, int first, int count, int peers, int dup);
+
+    /**
+     * The next [count] blocks from block [first] of [piece] on, across pieces: each from the peer
+     * expected to deliver it soonest (of up to [peers] fastest unchoked peers). Blocks already on
+     * order elsewhere are skipped, except the first [dup], which go to the two soonest peers.
+     */
+    public static void requestSpan(session_handle session, torrent_handle handle, int piece, int first, int count, int peers, int dup) {
+        requestSpan(session_handle.getCPtr(session), torrent_handle.getCPtr(handle), piece, first, count, peers, dup);
+    }
+
+    private static native void raceTcp(long session, long handle, int afterMs);
+
+    /**
+     * Ends this torrent's uTP connection attempts that have had no answer for [afterMs]: the peer is
+     * marked TCP-only and reconnected over TCP at once (libtorrent's own fallback, without its 3 s wait).
+     */
+    public static void raceTcp(session_handle session, torrent_handle handle, int afterMs) {
+        raceTcp(session_handle.getCPtr(session), torrent_handle.getCPtr(handle), afterMs);
+    }
 }

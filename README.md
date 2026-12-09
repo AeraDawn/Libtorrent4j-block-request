@@ -9,7 +9,18 @@ org.libtorrent4j.swig.RiptideExtra.requestBlocks(session, handle, piece, first, 
 
 It asks the fastest peers that have `piece` for blocks `[first, first + count)` straight away,
 marked time-critical. Riptide uses it when it starts playing or seeks, so the blocks the player
-is waiting on are the first ones to arrive. Nothing else in libtorrent or libtorrent4j is changed.
+is waiting on are the first ones to arrive.
+
+Also in `RiptideExtra` (from 2.1.0-39-riptide.4 and .5):
+- `requestRange(..., peers, overlap)`: a longer range dealt out between peers (the video's index).
+- `requestSpan(session, handle, piece, first, count, peers, dup)`: the next `count` blocks across
+  pieces, each from the peer expected to deliver it soonest (queued blocks over speed); the first
+  `dup` go to the two soonest peers. For the start of playback and after a seek.
+- `raceTcp(session, handle, afterMs)`: ends the torrent's uTP connection attempts with no answer
+  after `afterMs` the way a timeout would, so libtorrent reconnects over TCP at once instead of
+  after its 3 s uTP timeout.
+
+Nothing else in libtorrent or libtorrent4j is changed.
 
 - `patch/riptide_jni.cpp`: the native side, compiled into `libtorrent4j.so` / `libtorrent4j.dll`.
 - `patch/RiptideExtra.java`: the Java side, added to the libtorrent4j jar.
