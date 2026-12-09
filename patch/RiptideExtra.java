@@ -41,4 +41,14 @@ public final class RiptideExtra {
     public static void raceTcp(session_handle session, torrent_handle handle, int afterMs) {
         raceTcp(session_handle.getCPtr(session), torrent_handle.getCPtr(handle), afterMs);
     }
+
+    private static native void setExactOnly(long session, long handle, int[] pieces);
+
+    /**
+     * Pieces libtorrent's own picker leaves alone: still wanted (peers stay, the torrent isn't
+     * finished), but only blocks asked for with the calls above are downloaded. Empty clears it.
+     */
+    public static void setExactOnly(session_handle session, torrent_handle handle, int[] pieces) {
+        setExactOnly(session_handle.getCPtr(session), torrent_handle.getCPtr(handle), pieces);
+    }
 }

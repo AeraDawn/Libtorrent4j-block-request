@@ -19,8 +19,12 @@ Also in `RiptideExtra` (from 2.1.0-39-riptide.4 and .5):
 - `raceTcp(session, handle, afterMs)`: ends the torrent's uTP connection attempts with no answer
   after `afterMs` the way a timeout would, so libtorrent reconnects over TCP at once instead of
   after its 3 s uTP timeout.
+- `setExactOnly(session, handle, int[] pieces)` (riptide.6): pieces libtorrent's own picker skips.
+  They stay wanted (peers stay unchoked, the torrent isn't finished), but only blocks asked for
+  with the calls above come in. Used while a video's header and index are fetched. Empty clears.
 
-Nothing else in libtorrent or libtorrent4j is changed.
+The one change inside libtorrent is `patch/libtorrent-exact-only.patch` (request_blocks.cpp: skip
+those pieces when picking blocks for a peer). Nothing else in libtorrent or libtorrent4j is changed.
 
 - `patch/riptide_jni.cpp`: the native side, compiled into `libtorrent4j.so` / `libtorrent4j.dll`.
 - `patch/RiptideExtra.java`: the Java side, added to the libtorrent4j jar.

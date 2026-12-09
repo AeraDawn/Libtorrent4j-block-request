@@ -1,5 +1,6 @@
 // Riptide's addition to libtorrent4j: ask particular peers for particular blocks, now
-// (requestBlocks, requestRange, requestSpan), and stop waiting on peers that don't answer uTP (raceTcp).
+// (requestBlocks, requestRange, requestSpan), stop waiting on peers that don't answer uTP (raceTcp),
+// and mark pieces as fetched only by those requests (setExactOnly, with libtorrent-exact-only.patch).
 //
 // libtorrent only lets an app prioritise whole pieces. While a video waits on the middle of a
 // 16 MB piece, libtorrent asks for that piece's blocks from its start, so the player waits for
@@ -13,6 +14,8 @@
 #include <jni.h>
 #include <algorithm>
 #include <vector>
+#include <map>
+#include <set>
 
 #include "libtorrent/session_handle.hpp"
 #include "libtorrent/torrent_handle.hpp"
@@ -29,6 +32,11 @@
 #include <boost/asio/post.hpp>
 
 namespace lt = libtorrent;
+
+// Defined in libtorrent's request_blocks.cpp (patch/libtorrent-exact-only.patch).
+namespace libtorrent::aux {
+    extern std::map<info_hash_t, std::set<piece_index_t>> riptide_exact_only;
+}
 
 namespace {
 
@@ -240,7 +248,44 @@ void race_tcp(lt::session_handle const& ses, lt::torrent_handle const& th, int a
     });
 }
 
+// Pieces of this torrent that libtorrent's own picker leaves alone: they stay wanted (peers keep
+// unchoking us, the torrent isn't "finished"), but only blocks asked for above are downloaded.
+// Riptide uses it while it fetches a video's header and index, so only those exact bytes come in.
+// An empty list clears it.
+void set_exact_only(lt::session_handle const& ses, lt::torrent_handle const& th, std::vector<int> pieces)
+{
+    auto impl = ses.native_handle();
+    if (!impl) return;
+    boost::asio::post(impl->get_context(), [th, pieces = std::move(pieces)]() {
+        auto t = th.native_handle();
+        if (!t || !t->valid_metadata()) return;
+        auto& all = lt::aux::riptide_exact_only;
+        if (pieces.empty()) { all.erase(t->info_hash()); return; }
+        int const n = t->torrent_file().num_pieces();
+        std::set<lt::piece_index_t> set;
+        for (int p : pieces) if (p >= 0 && p < n) set.insert(lt::piece_index_t(p));
+        if (set.empty()) all.erase(t->info_hash());
+        else all[t->info_hash()] = std::move(set);
+    });
+}
+
 } // namespace
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_libtorrent4j_swig_RiptideExtra_setExactOnly(JNIEnv* env, jclass,
+    jlong ses, jlong th, jintArray pieces)
+{
+    auto* s = reinterpret_cast<lt::session_handle*>(ses);
+    auto* h = reinterpret_cast<lt::torrent_handle*>(th);
+    if (!s || !h) return;
+    std::vector<int> v;
+    if (pieces) {
+        jsize const len = env->GetArrayLength(pieces);
+        v.resize(std::size_t(len));
+        if (len > 0) env->GetIntArrayRegion(pieces, 0, len, reinterpret_cast<jint*>(v.data()));
+    }
+    set_exact_only(*s, *h, std::move(v));
+}
 
 extern "C" JNIEXPORT void JNICALL
 Java_org_libtorrent4j_swig_RiptideExtra_requestRange(JNIEnv*, jclass,

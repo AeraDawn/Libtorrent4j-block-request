@@ -43,6 +43,9 @@ jobs:
       - name: add the patch
         run: |
           cp riptide/patch/riptide_jni.cpp lt4j/swig/
+          # libtorrent's picker skips pieces marked exact-only (setExactOnly).
+          git -C lt4j/swig/deps/libtorrent apply ../../../../riptide/patch/libtorrent-exact-only.patch
+          grep -q riptide_exact_only lt4j/swig/deps/libtorrent/src/request_blocks.cpp
           sed -i 's/^\t libtorrent_jni.cpp$/\t libtorrent_jni.cpp\n\t riptide_jni.cpp/' lt4j/swig/Jamfile
           grep -q riptide_jni lt4j/swig/Jamfile
           # Build for Android 7 (API 24), the app's minimum, instead of upstream's API 28: a
@@ -93,6 +96,8 @@ jobs:
           git clone -q https://github.com/aldenml/libtorrent4j.git lt4j
           cd lt4j && git checkout -q $LT4J_COMMIT && git submodule update --init --recursive --depth 1 -q
           cp ../riptide/patch/riptide_jni.cpp swig/
+          git -C swig/deps/libtorrent apply ../../../../riptide/patch/libtorrent-exact-only.patch
+          grep -q riptide_exact_only swig/deps/libtorrent/src/request_blocks.cpp
           sed -i 's/    libtorrent_jni.cpp)/    libtorrent_jni.cpp\n    riptide_jni.cpp)/' swig/CMakeLists.txt
           grep -q riptide_jni swig/CMakeLists.txt
       # libtorrent only needs Boost's headers. The Chocolatey Boost installer can hang for an
@@ -143,6 +148,8 @@ jobs:
           git clone -q https://github.com/aldenml/libtorrent4j.git lt4j
           cd lt4j && git checkout -q $LT4J_COMMIT && git submodule update --init --recursive --depth 1 -q
           cp ../riptide/patch/riptide_jni.cpp swig/
+          git -C swig/deps/libtorrent apply ../../../../riptide/patch/libtorrent-exact-only.patch
+          grep -q riptide_exact_only swig/deps/libtorrent/src/request_blocks.cpp
           sed -i 's/    libtorrent_jni.cpp)/    libtorrent_jni.cpp\n    riptide_jni.cpp)/' swig/CMakeLists.txt
           grep -q riptide_jni swig/CMakeLists.txt
       - name: packages

@@ -1,0 +1,38 @@
+--- a/src/request_blocks.cpp
++++ b/src/request_blocks.cpp
+@@ -20,9 +20,17 @@
+ #include "libtorrent/aux_/has_block.hpp"
+ 
+ #include <vector>
++#include <map>
++#include <set>
++#include <algorithm>
+ 
+ namespace libtorrent::aux {
+ 
++	// Riptide: pieces fetched only by the blocks Riptide asks for (riptide_jni.cpp,
++	// set_exact_only), never picked here. They stay wanted, so peers keep unchoking us and the
++	// torrent doesn't count as finished, but nothing else of them is downloaded. Network thread only.
++	std::map<info_hash_t, std::set<piece_index_t>> riptide_exact_only;
++
+ 	int source_rank(peer_source_flags_t const source_bitmask)
+ 	{
+ 		int ret = 0;
+@@ -157,6 +165,17 @@
+ 			, c.picker_options(), suggested, t.num_peers()
+ 			, ses.stats_counters());
+ 
++		{
++			auto const ex = riptide_exact_only.find(t.info_hash());
++			if (ex != riptide_exact_only.end() && !ex->second.empty())
++			{
++				auto const& skip = ex->second;
++				interesting_pieces.erase(std::remove_if(interesting_pieces.begin(), interesting_pieces.end()
++					, [&skip](piece_block const& b) { return skip.count(b.piece_index) > 0; })
++					, interesting_pieces.end());
++			}
++		}
++
+ #ifndef TORRENT_DISABLE_LOGGING
+ 		if (t.alerts().should_post<picker_log_alert>()
+ 			&& !interesting_pieces.empty())
