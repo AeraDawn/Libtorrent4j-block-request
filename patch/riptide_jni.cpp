@@ -29,6 +29,8 @@
 #include "libtorrent/aux_/time.hpp"
 #include "libtorrent/error_code.hpp"
 #include "libtorrent/settings_pack.hpp"
+#include "libtorrent/aux_/session_settings.hpp"
+#include "libtorrent/aux_/peer_list.hpp"
 #include <boost/asio/post.hpp>
 
 namespace lt = libtorrent;
@@ -223,6 +225,18 @@ void request_span(lt::session_handle const& ses, lt::torrent_handle const& th,
 // cost 3 s each before their TCP attempt even starts. This ends this torrent's uTP attempts that
 // have had no answer for [after_ms] the same way a timeout would: libtorrent marks the peer as
 // TCP-only and reconnects over TCP at once. Riptide calls it while a stream is starting.
+//
+// riptide.7: both ways. libtorrent keeps one connection per peer and never tries uTP again once a
+// peer is marked TCP-only, so a peer that only answers uTP (slow or far, or TCP blocked) was lost
+// for good: whole swarms ended at 0 peers (Riptide P39). Now each peer is raced at most once; if
+// its TCP attempt fails too, it's marked as taking uTP again and libtorrent retries it straight
+// away over uTP, this time with the full timeout.
+namespace {
+    struct raced_peer { int failcount; bool done; };
+    // Per torrent, the peers raced so far. Only touched on libtorrent's network thread.
+    std::map<lt::sha1_hash, std::map<lt::tcp::endpoint, raced_peer>> g_raced;
+}
+
 void race_tcp(lt::session_handle const& ses, lt::torrent_handle const& th, int after_ms)
 {
     auto impl = ses.native_handle();
@@ -231,6 +245,37 @@ void race_tcp(lt::session_handle const& ses, lt::torrent_handle const& th, int a
         auto t = th.native_handle();
         if (!t) return;
         auto const now = lt::aux::time_now();
+        auto& raced = g_raced[t->info_hash().get_best()];
+        if (g_raced.size() > 64) { g_raced.clear(); return; }
+        if (raced.size() > 4000) raced.clear();
+        int const max_fail = t->settings().get_int(lt::settings_pack::max_failcount);
+
+        // Raced peers whose TCP attempt failed as well: back to uTP, retried now.
+        for (auto& [ep, r] : raced) {
+            if (r.done) continue;
+            auto range = t->find_peers(ep.address());
+            for (auto it = range.first; it != range.second; ++it) {
+                lt::aux::torrent_peer* pe = *it;
+                if (pe->port != ep.port()) continue;
+                if (pe->connection) {
+                    // Connected over TCP: the race worked, nothing more to do.
+                    auto* c = static_cast<lt::aux::peer_connection*>(pe->connection);
+                    if (!c->is_connecting() && !lt::aux::is_utp(c->get_socket())) r.done = true;
+                    break;
+                }
+                // uTP cut (+1) and TCP failed (+1). Only while it's still a connect candidate:
+                // the peer list counts those, and changing that here would upset its count.
+                if (!pe->supports_utp && int(pe->failcount) >= r.failcount + 2) {
+                    r.done = true;
+                    if (int(pe->failcount) < max_fail) {
+                        pe->supports_utp = true;
+                        pe->last_connected = 0;
+                    }
+                }
+                break;
+            }
+        }
+
         // Collected first: giving up on a connection changes the torrent's list of them.
         std::vector<std::shared_ptr<lt::aux::peer_connection>> slow;
         for (auto* p : *t) {
@@ -240,6 +285,9 @@ void race_tcp(lt::session_handle const& ses, lt::torrent_handle const& th, int a
             lt::aux::torrent_peer const* pi = p->peer_info_struct();
             if (!pi || !pi->supports_utp || pi->confirmed_supports_utp) continue;
             if (now - p->connected_time() < lt::milliseconds(after_ms)) continue;
+            // Raced once already: this uTP attempt gets libtorrent's full timeout.
+            if (raced.count(pi->ip())) continue;
+            raced[pi->ip()] = raced_peer{ int(pi->failcount), false };
             slow.push_back(p->self());
         }
         for (auto& p : slow)
