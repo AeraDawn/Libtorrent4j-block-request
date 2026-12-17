@@ -78,7 +78,7 @@ jobs:
           ${BOOST_ROOT}/b2 -j4 --user-config=config/${{ matrix.jam }} variant=release toolset=${{ matrix.toolset }} target-os=android location=bin/release/android/${{ matrix.abi }}
           $T/bin/llvm-strip --strip-unneeded -x bin/release/android/${{ matrix.abi }}/libtorrent4j.so
           ls -l bin/release/android/${{ matrix.abi }}/libtorrent4j.so
-          for f in requestBlocks requestRange requestSpan requestSpanFast raceTcp; do $T/bin/llvm-nm -D bin/release/android/${{ matrix.abi }}/libtorrent4j.so | grep -q "RiptideExtra_$f" || { echo "missing $f"; exit 1; }; done
+          for f in requestBlocks requestRange requestSpan requestSpanFast raceTcp forgetPieces punchHole; do $T/bin/llvm-nm -D bin/release/android/${{ matrix.abi }}/libtorrent4j.so | grep -q "RiptideExtra_$f" || { echo "missing $f"; exit 1; }; done
       - uses: actions/upload-artifact@v4
         with:
           name: android-${{ matrix.abi }}
@@ -130,7 +130,7 @@ jobs:
         run: |
           VS="$(vswhere -latest -property installationPath)"
           DB="$(ls "$VS"/VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe | head -1)"
-          for f in requestBlocks requestRange requestSpan requestSpanFast raceTcp; do "$DB" -exports lt4j/out/libtorrent4j.dll | grep -q "RiptideExtra_$f" || { echo "missing $f"; exit 1; }; done
+          for f in requestBlocks requestRange requestSpan requestSpanFast raceTcp forgetPieces punchHole; do "$DB" -exports lt4j/out/libtorrent4j.dll | grep -q "RiptideExtra_$f" || { echo "missing $f"; exit 1; }; done
       - uses: actions/upload-artifact@v4
         with:
           name: windows-x86_64
@@ -161,7 +161,7 @@ jobs:
           cmake --build build --parallel 4
           strip --strip-unneeded -x build/libtorrent4j.so
           ls -l build/libtorrent4j.so
-          for f in requestBlocks requestRange requestSpan requestSpanFast raceTcp; do nm -D build/libtorrent4j.so | grep -q "RiptideExtra_$f" || { echo "missing $f"; exit 1; }; done
+          for f in requestBlocks requestRange requestSpan requestSpanFast raceTcp forgetPieces punchHole; do nm -D build/libtorrent4j.so | grep -q "RiptideExtra_$f" || { echo "missing $f"; exit 1; }; done
       - uses: actions/upload-artifact@v4
         with:
           name: linux-x86_64

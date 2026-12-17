@@ -21,6 +21,12 @@ Also in `RiptideExtra` (from 2.1.0-39-riptide.4 and .5):
   peer is fast yet); of the first `rescue` blocks, one not expected within `slowMs` (slow or snubbed
   peer, timed-out request) is also asked from a peer that should bring it in under half that time.
   Snubbed peers get no new blocks while others can take them.
+- `forgetPieces(session, handle, pieces)` (riptide.9): the torrent no longer has these pieces
+  (as when a stored piece fails its check); peers' requests for them are rejected. With
+  `punchHole(path, offset, length)` (fallocate PUNCH_HOLE on Linux/Android, sparse zero-data on
+  Windows), lets an app stream a file bigger than its storage limit. riptide.9 also makes
+  `requestSpanFast` treat a peer that has sent nothing for `slowMs` as stuck, and caps the first
+  blocks one peer may hold at 32 (512 KB).
 - `raceTcp(session, handle, afterMs)`: ends the torrent's uTP connection attempts with no answer
   after `afterMs` the way a timeout would, so libtorrent reconnects over TCP at once instead of
   after its 3 s uTP timeout.

@@ -160,6 +160,8 @@ void request_range(lt::session_handle const& ses, lt::torrent_handle const& th,
 // - Peers libtorrent has cut to one request at a time (snubbed: a request timed out) get no new
 //   blocks while others can take them.
 // Whichever copy arrives first wins; libtorrent cancels the others.
+constexpr int kEarlyCap = 32;
+
 void request_span(lt::session_handle const& ses, lt::torrent_handle const& th,
                   int piece, int first, int count, int peers, int dup,
                   int copies, int rescue, int slow_ms)
@@ -187,6 +189,14 @@ void request_span(lt::session_handle const& ses, lt::torrent_handle const& th,
         if (cands.empty()) return;
         if (any_open) cands.erase(std::remove_if(cands.begin(), cands.end(),
             [](lt::aux::peer_connection* p) { return p->desired_queue_size() <= 1; }), cands.end());
+        // riptide.9: nor peers that sent nothing for 3x [slow_ms] with requests out, while others remain.
+        if (slow_ms > 0) {
+            auto const quiet = [slow_ms](lt::aux::peer_connection* p) {
+                return !p->download_queue().empty() && lt::aux::time_now() - p->last_received() > lt::milliseconds(3 * slow_ms);
+            };
+            if (std::any_of(cands.begin(), cands.end(), [&quiet](lt::aux::peer_connection* p) { return !quiet(p); }))
+                cands.erase(std::remove_if(cands.begin(), cands.end(), quiet), cands.end());
+        }
         std::sort(cands.begin(), cands.end(), [](lt::aux::peer_connection* a, lt::aux::peer_connection* b) {
             return a->statistics().download_payload_rate() > b->statistics().download_payload_rate();
         });
@@ -198,15 +208,22 @@ void request_span(lt::session_handle const& ses, lt::torrent_handle const& th,
         };
         // Seconds until [p] delivers [pb], or -1 if it doesn't have it on order. A timed-out
         // request or a snubbed peer counts as never.
-        auto const eta_of = [&rate_of](lt::aux::peer_connection* p, lt::piece_block const& pb) {
+        // riptide.9: a peer with requests out that has sent nothing for [slow_ms] holds them stuck,
+        // whatever its average speed says (that fades slowly: owner log 12-17 09:00, one peer held
+        // 175 blocks of the first piece for 8 s while still looking fast).
+        auto const now = lt::aux::time_now();
+        auto const silent = [now](lt::aux::peer_connection* p, int ms) {
+            return ms > 0 && !p->download_queue().empty() && now - p->last_received() > lt::milliseconds(ms);
+        };
+        auto const eta_of = [&rate_of, &silent, slow_ms](lt::aux::peer_connection* p, lt::piece_block const& pb) {
             auto const& dq = p->download_queue();
             for (std::size_t k = 0; k < dq.size(); ++k) if (dq[k].block == pb) {
-                if (dq[k].timed_out || p->desired_queue_size() <= 1) return 1e9;
+                if (dq[k].timed_out || p->desired_queue_size() <= 1 || silent(p, slow_ms)) return 1e9;
                 return double(k + 1) / rate_of(p);
             }
             auto const& rq = p->request_queue();
             for (std::size_t k = 0; k < rq.size(); ++k) if (rq[k].block == pb) {
-                if (p->desired_queue_size() <= 1) return 1e9;
+                if (p->desired_queue_size() <= 1 || silent(p, slow_ms)) return 1e9;
                 return double(dq.size() + k + 1) / rate_of(p);
             }
             return -1.0;
@@ -222,13 +239,20 @@ void request_span(lt::session_handle const& ses, lt::torrent_handle const& th,
         }
         int const head_copies = std::max(1, copies) + (cold ? 1 : 0);
         std::vector<bool> added(cands.size(), false);
+        // riptide.9: of the first [early_range] blocks, at most [kEarlyCap] (512 KB) with one peer,
+        // so one peer going quiet can't take a big part of the start with it.
+        int const early_range = std::max(dup, rescue);
+        std::vector<int> early(cands.size(), 0);
+        std::map<lt::aux::peer_connection*, std::size_t> index_of;
+        for (std::size_t i = 0; i < cands.size(); ++i) index_of[cands[i]] = i;
 
-        // Gives [pb] to the soonest candidate not already holding it; false if none can take it.
-        auto const give = [&](lt::piece_block const& pb, lt::piece_index_t pi, double must_beat) {
+        // Gives [pb] (the [at]th block) to the soonest candidate not already holding it; false if none can take it.
+        auto const give = [&](lt::piece_block const& pb, lt::piece_index_t pi, double must_beat, int at) {
             int best = -1;
             double soonest = 0;
             for (std::size_t i = 0; i < cands.size(); ++i) {
                 if (!cands[i]->has_piece(pi) || eta_of(cands[i], pb) >= 0) continue;
+                if (at < early_range && early[i] >= kEarlyCap) continue;
                 double const eta = (load[i] + 1) / rate[i];
                 if (best < 0 || eta < soonest) { best = int(i); soonest = eta; }
             }
@@ -237,6 +261,7 @@ void request_span(lt::session_handle const& ses, lt::torrent_handle const& th,
                 return false;
             added[std::size_t(best)] = true;
             ++load[std::size_t(best)];
+            if (at < early_range) ++early[std::size_t(best)];
             return true;
         };
 
@@ -253,10 +278,10 @@ void request_span(lt::session_handle const& ses, lt::torrent_handle const& th,
             if (picker.is_finished(pb) || picker.is_downloaded(pb)) continue;
             if (!picker.is_requested(pb)) {
                 int const n = at < dup ? head_copies : 1;
-                for (int k = 0; k < n; ++k) if (!give(pb, pi, 0)) break;
+                for (int k = 0; k < n; ++k) if (!give(pb, pi, 0, at)) break;
                 continue;
             }
-            if (at >= dup && at >= rescue) continue;
+            if (at >= early_range) continue;
             // On order already: who has it, and how soon the first of them should deliver.
             int holders = 0;
             double soonest = 1e18;
@@ -266,11 +291,13 @@ void request_span(lt::session_handle const& ses, lt::torrent_handle const& th,
                 if (e < 0) continue;
                 ++holders;
                 soonest = std::min(soonest, e);
+                auto const it = index_of.find(p);
+                if (it != index_of.end()) ++early[it->second];
             }
             if (at < dup) {
-                for (int n = holders; n < head_copies; ++n) if (!give(pb, pi, 0)) break;
-            } else if (holders < 3 && slow_ms > 0 && soonest * 1000 > slow_ms) {
-                give(pb, pi, soonest);
+                for (int n = holders; n < head_copies; ++n) if (!give(pb, pi, 0, at)) break;
+            } else if (at < rescue && holders < 3 && slow_ms > 0 && soonest * 1000 > slow_ms) {
+                give(pb, pi, soonest, at);
             }
         }
         for (std::size_t i = 0; i < cands.size(); ++i) if (added[i]) cands[i]->send_block_requests();
@@ -306,6 +333,28 @@ void race_tcp(lt::session_handle const& ses, lt::torrent_handle const& th, int a
         if (g_raced.size() > 64) { g_raced.clear(); return; }
         if (raced.size() > 4000) raced.clear();
         int const max_fail = t->settings().get_int(lt::settings_pack::max_failcount);
+
+        // riptide.9 (P54): racing given up (after_ms < 0). Every raced peer not connected goes back
+        // to uTP now, whatever its TCP attempt did: some swarms answer only over uTP, and raced
+        // peers stayed TCP-only for the rest of the wait (Arcane: 257 TCP attempts, all timed out,
+        // the first new uTP peer 23 s later; owner log 12-17 09:14).
+        if (after_ms < 0) {
+            for (auto& [ep, r] : raced) {
+                if (r.done) continue;
+                auto range = t->find_peers(ep.address());
+                for (auto it = range.first; it != range.second; ++it) {
+                    lt::aux::torrent_peer* pe = *it;
+                    if (pe->port != ep.port()) continue;
+                    if (!pe->connection && !pe->supports_utp && int(pe->failcount) < max_fail) {
+                        pe->supports_utp = true;
+                        pe->last_connected = 0;
+                    }
+                    break;
+                }
+            }
+            g_raced.erase(t->info_hash().get_best());
+            return;
+        }
 
         // Raced peers whose TCP attempt failed as well: back to uTP, retried now.
         for (auto& [ep, r] : raced) {
@@ -441,4 +490,98 @@ Java_org_libtorrent4j_swig_RiptideExtra_raceTcp(JNIEnv*, jclass,
     auto* h = reinterpret_cast<lt::torrent_handle*>(th);
     if (!s || !h) return;
     race_tcp(*s, *h, afterMs);
+}
+
+// riptide.9 (Riptide P52, storage limit smaller than the video): forget [pieces] this torrent has,
+// so their space can be given back while it plays (the file stays, with holes). The same calls
+// libtorrent makes when a piece it had turns out bad: the picker marks it missing (wanted again
+// later by a seek there), the counters follow, and a finished torrent is downloading again. Peers
+// were told we had these pieces; their requests for them are now rejected (libtorrent checks
+// have_piece before reading), never answered with the holes' zeros.
+void forget_pieces(lt::session_handle const& ses, lt::torrent_handle const& th, std::vector<int> pieces)
+{
+    auto impl = ses.native_handle();
+    if (!impl) return;
+    boost::asio::post(impl->get_context(), [th, pieces = std::move(pieces)]() {
+        auto t = th.native_handle();
+        if (!t || !t->valid_metadata()) return;
+        int const num_pieces = t->torrent_file().num_pieces();
+        t->need_picker();
+        auto& picker = t->picker();
+        int n = 0;
+        for (int p : pieces) {
+            if (p < 0 || p >= num_pieces) continue;
+            lt::piece_index_t const pi(p);
+            if (!picker.have_piece(pi)) continue;
+            picker.we_dont_have(pi);
+            ++n;
+        }
+        if (n == 0) return;
+        t->update_gauge();
+        t->update_want_peers();
+        if (!t->is_finished() && (t->state() == lt::torrent_status::finished || t->state() == lt::torrent_status::seeding))
+            t->set_state(lt::torrent_status::downloading);
+        t->state_updated();
+        t->set_need_save_resume(lt::torrent_handle::if_download_progress);
+    });
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_libtorrent4j_swig_RiptideExtra_forgetPieces(JNIEnv* env, jclass,
+    jlong ses, jlong th, jintArray pieces)
+{
+    auto* s = reinterpret_cast<lt::session_handle*>(ses);
+    auto* h = reinterpret_cast<lt::torrent_handle*>(th);
+    if (!s || !h || !pieces) return;
+    jsize const len = env->GetArrayLength(pieces);
+    std::vector<int> v(static_cast<std::size_t>(len));
+    if (len > 0) env->GetIntArrayRegion(pieces, 0, len, reinterpret_cast<jint*>(v.data()));
+    forget_pieces(*s, *h, std::move(v));
+}
+
+// riptide.9: give [length] bytes of [path] from [offset] back to the file system, leaving the file
+// its size (reads there give zeros). Linux/Android: fallocate PUNCH_HOLE; Windows: the file made
+// sparse, then FSCTL_SET_ZERO_DATA. False where the file system can't (the bytes stay).
+#ifdef _WIN32
+#include <windows.h>
+#include <winioctl.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#include <linux/falloc.h>
+#endif
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_libtorrent4j_swig_RiptideExtra_punchHole(JNIEnv* env, jclass, jstring path, jlong offset, jlong length)
+{
+    if (!path || offset < 0 || length <= 0) return JNI_FALSE;
+    bool ok = false;
+#ifdef _WIN32
+    jchar const* w = env->GetStringChars(path, nullptr);
+    if (!w) return JNI_FALSE;
+    std::wstring wp(reinterpret_cast<wchar_t const*>(w), std::size_t(env->GetStringLength(path)));
+    env->ReleaseStringChars(path, w);
+    HANDLE f = CreateFileW(wp.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f != INVALID_HANDLE_VALUE) {
+        DWORD bytes = 0;
+        FILE_SET_SPARSE_BUFFER sparse{TRUE};
+        DeviceIoControl(f, FSCTL_SET_SPARSE, &sparse, sizeof(sparse), nullptr, 0, &bytes, nullptr);
+        FILE_ZERO_DATA_INFORMATION z;
+        z.FileOffset.QuadPart = offset;
+        z.BeyondFinalZero.QuadPart = offset + length;
+        ok = DeviceIoControl(f, FSCTL_SET_ZERO_DATA, &z, sizeof(z), nullptr, 0, &bytes, nullptr) != 0;
+        CloseHandle(f);
+    }
+#else
+    char const* p = env->GetStringUTFChars(path, nullptr);
+    if (!p) return JNI_FALSE;
+    int const fd = open(p, O_RDWR);
+    env->ReleaseStringUTFChars(path, p);
+    if (fd >= 0) {
+        ok = fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, off_t(offset), off_t(length)) == 0;
+        close(fd);
+    }
+#endif
+    return ok ? JNI_TRUE : JNI_FALSE;
 }

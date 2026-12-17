@@ -43,11 +43,25 @@ public final class RiptideExtra {
         requestSpanFast(session_handle.getCPtr(session), torrent_handle.getCPtr(handle), piece, first, count, peers, dup, copies, rescue, slowMs);
     }
 
+    private static native void forgetPieces(long session, long handle, int[] pieces);
+
+    /**
+     * riptide.9: the torrent no longer has these pieces (wanted again if asked for later); peers'
+     * requests for them are rejected. For giving their space back while a stream plays.
+     */
+    public static void forgetPieces(session_handle session, torrent_handle handle, int[] pieces) {
+        forgetPieces(session_handle.getCPtr(session), torrent_handle.getCPtr(handle), pieces);
+    }
+
+    /** riptide.9: frees [length] bytes of [path] from [offset] (a hole; the file keeps its size). False if the file system can't. */
+    public static native boolean punchHole(String path, long offset, long length);
+
     private static native void raceTcp(long session, long handle, int afterMs);
 
     /**
      * Ends this torrent's uTP connection attempts that have had no answer for [afterMs]: the peer is
      * marked TCP-only and reconnected over TCP at once (libtorrent's own fallback, without its 3 s wait).
+     * riptide.9: a negative [afterMs] ends racing for this torrent: raced peers not connected go back to uTP.
      */
     public static void raceTcp(session_handle session, torrent_handle handle, int afterMs) {
         raceTcp(session_handle.getCPtr(session), torrent_handle.getCPtr(handle), afterMs);
