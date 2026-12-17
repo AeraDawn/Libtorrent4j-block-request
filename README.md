@@ -16,6 +16,11 @@ Also in `RiptideExtra` (from 2.1.0-39-riptide.4 and .5):
 - `requestSpan(session, handle, piece, first, count, peers, dup)`: the next `count` blocks across
   pieces, each from the peer expected to deliver it soonest (queued blocks over speed); the first
   `dup` go to the two soonest peers. For the start of playback and after a seek.
+- `requestSpanFast(..., peers, dup, copies, rescue, slowMs)` (riptide.8): `requestSpan` for the
+  fastest start. The first `dup` blocks are on order from `copies` peers in all (one more while no
+  peer is fast yet); of the first `rescue` blocks, one not expected within `slowMs` (slow or snubbed
+  peer, timed-out request) is also asked from a peer that should bring it in under half that time.
+  Snubbed peers get no new blocks while others can take them.
 - `raceTcp(session, handle, afterMs)`: ends the torrent's uTP connection attempts with no answer
   after `afterMs` the way a timeout would, so libtorrent reconnects over TCP at once instead of
   after its 3 s uTP timeout.

@@ -1,5 +1,5 @@
 // Riptide's addition to libtorrent4j: ask particular peers for particular blocks, now
-// (requestBlocks, requestRange, requestSpan), stop waiting on peers that don't answer uTP (raceTcp),
+// (requestBlocks, requestRange, requestSpan, requestSpanFast), stop waiting on peers that don't answer uTP (raceTcp),
 // and mark pieces as fetched only by those requests (setExactOnly, with libtorrent-exact-only.patch).
 //
 // libtorrent only lets an app prioritise whole pieces. While a video waits on the middle of a
@@ -145,47 +145,100 @@ void request_range(lt::session_handle const& ses, lt::torrent_handle const& th,
 }
 
 // The next [count] blocks the player will read, from block [first] of [piece] on, across piece
-// boundaries: each goes to the peer expected to deliver it soonest (its queued blocks over its
-// speed), so a fast peer gets many and a slow one few, and the start isn't held up by one peer
-// working through a whole piece. Blocks already on order from some peer are left alone, except
-// the first [dup]: the ones the player is stuck on go to the two soonest peers (first answer wins).
+// boundaries: each goes to the peer expected to deliver it soonest (blocks ahead of it in that
+// peer's queues over its speed), so a fast peer gets many and a slow one few.
+//
+// riptide.8 (startup speed, Riptide P48):
+// - The first [dup] blocks (where the player is stuck) are on order from [copies] peers in all,
+//   one more while no peer has shown real speed yet (right after a start or resume every peer
+//   looks the same). Before, each call added two more, so repeated calls piled them on.
+// - Of the first [rescue] blocks, one already on order but not expected for more than [slow_ms]
+//   (its peer is slow, snubbed or its request timed out) is also asked from a peer that should
+//   deliver it in under half that time. Before, a block on order was never asked again, so the
+//   start of playback waited on whichever slow peer had it (owner log 12-17 06:31: 0.8 MB in 4 s
+//   at the play position while the torrent did 2.2 MB/s).
+// - Peers libtorrent has cut to one request at a time (snubbed: a request timed out) get no new
+//   blocks while others can take them.
+// Whichever copy arrives first wins; libtorrent cancels the others.
 void request_span(lt::session_handle const& ses, lt::torrent_handle const& th,
-                  int piece, int first, int count, int peers, int dup)
+                  int piece, int first, int count, int peers, int dup,
+                  int copies, int rescue, int slow_ms)
 {
     auto impl = ses.native_handle();
     if (!impl) return;
-    boost::asio::post(impl->get_context(), [th, piece, first, count, peers, dup]() {
+    boost::asio::post(impl->get_context(), [th, piece, first, count, peers, dup, copies, rescue, slow_ms]() {
         auto t = th.native_handle();
         if (!t || !t->has_picker() || !t->valid_metadata()) return;
         int const num_pieces = t->torrent_file().num_pieces();
         if (piece < 0 || piece >= num_pieces || first < 0 || count <= 0) return;
         auto& picker = t->picker();
+        double const block = 16.0 * 1024;
 
+        auto const usable = [](lt::aux::peer_connection* p) {
+            return !p->is_disconnecting() && !p->is_connecting() && !p->has_peer_choked();
+        };
         std::vector<lt::aux::peer_connection*> cands;
+        bool any_open = false;
         for (auto* p : *t) {
-            if (p->is_disconnecting() || p->is_connecting() || p->has_peer_choked()) continue;
+            if (!usable(p)) continue;
             cands.push_back(p);
+            if (p->desired_queue_size() > 1) any_open = true;
         }
         if (cands.empty()) return;
+        if (any_open) cands.erase(std::remove_if(cands.begin(), cands.end(),
+            [](lt::aux::peer_connection* p) { return p->desired_queue_size() <= 1; }), cands.end());
         std::sort(cands.begin(), cands.end(), [](lt::aux::peer_connection* a, lt::aux::peer_connection* b) {
             return a->statistics().download_payload_rate() > b->statistics().download_payload_rate();
         });
         if (int(cands.size()) > peers) cands.resize(std::size_t(peers));
 
-        auto const queued = [](lt::aux::peer_connection* p, lt::piece_block const& pb) {
-            auto const has = [&pb](lt::aux::pending_block const& q) { return q.block == pb; };
-            auto const& dq = p->download_queue();
-            auto const& rq = p->request_queue();
-            return std::any_of(dq.begin(), dq.end(), has) || std::any_of(rq.begin(), rq.end(), has);
+        // Blocks a second, at least 2 (32 KB/s) for a peer with no speed yet.
+        auto const rate_of = [block](lt::aux::peer_connection* p) {
+            return std::max(2.0, double(p->statistics().download_payload_rate()) / block);
         };
-        // Blocks each peer has outstanding, and its speed (a new peer counts as 32 KB/s).
+        // Seconds until [p] delivers [pb], or -1 if it doesn't have it on order. A timed-out
+        // request or a snubbed peer counts as never.
+        auto const eta_of = [&rate_of](lt::aux::peer_connection* p, lt::piece_block const& pb) {
+            auto const& dq = p->download_queue();
+            for (std::size_t k = 0; k < dq.size(); ++k) if (dq[k].block == pb) {
+                if (dq[k].timed_out || p->desired_queue_size() <= 1) return 1e9;
+                return double(k + 1) / rate_of(p);
+            }
+            auto const& rq = p->request_queue();
+            for (std::size_t k = 0; k < rq.size(); ++k) if (rq[k].block == pb) {
+                if (p->desired_queue_size() <= 1) return 1e9;
+                return double(dq.size() + k + 1) / rate_of(p);
+            }
+            return -1.0;
+        };
+
         std::vector<int> load(cands.size());
         std::vector<double> rate(cands.size());
+        bool cold = true;
         for (std::size_t i = 0; i < cands.size(); ++i) {
             load[i] = int(cands[i]->download_queue().size() + cands[i]->request_queue().size());
-            rate[i] = std::max(32.0 * 1024, double(cands[i]->statistics().download_payload_rate()));
+            rate[i] = rate_of(cands[i]);
+            if (cands[i]->statistics().download_payload_rate() >= 128 * 1024) cold = false;
         }
+        int const head_copies = std::max(1, copies) + (cold ? 1 : 0);
         std::vector<bool> added(cands.size(), false);
+
+        // Gives [pb] to the soonest candidate not already holding it; false if none can take it.
+        auto const give = [&](lt::piece_block const& pb, lt::piece_index_t pi, double must_beat) {
+            int best = -1;
+            double soonest = 0;
+            for (std::size_t i = 0; i < cands.size(); ++i) {
+                if (!cands[i]->has_piece(pi) || eta_of(cands[i], pb) >= 0) continue;
+                double const eta = (load[i] + 1) / rate[i];
+                if (best < 0 || eta < soonest) { best = int(i); soonest = eta; }
+            }
+            if (best < 0 || (must_beat > 0 && soonest * 2 > must_beat)) return false;
+            if (!cands[std::size_t(best)]->add_request(pb, lt::aux::peer_connection::time_critical | lt::aux::peer_connection::busy))
+                return false;
+            added[std::size_t(best)] = true;
+            ++load[std::size_t(best)];
+            return true;
+        };
 
         int pi_int = piece;
         int b = first;
@@ -195,25 +248,29 @@ void request_span(lt::session_handle const& ses, lt::torrent_handle const& th,
             int const blocks = picker.blocks_in_piece(pi);
             if (b >= blocks || picker.have_piece(pi)) { ++pi_int; b = 0; continue; }
             lt::piece_block const pb(pi, b);
-            bool const head = seen < dup;
+            int const at = seen;
             ++seen; ++b;
             if (picker.is_finished(pb) || picker.is_downloaded(pb)) continue;
-            if (!head && picker.is_requested(pb)) continue;
-            // The soonest peer(s) that have this piece: one, or two for the head.
-            int const wanted = head ? 2 : 1;
-            for (int n = 0; n < wanted; ++n) {
-                int best = -1;
-                double soonest = 0;
-                for (std::size_t i = 0; i < cands.size(); ++i) {
-                    if (!cands[i]->has_piece(pi) || queued(cands[i], pb)) continue;
-                    double const eta = (load[i] + 1) / rate[i];
-                    if (best < 0 || eta < soonest) { best = int(i); soonest = eta; }
-                }
-                if (best < 0) break;
-                if (cands[std::size_t(best)]->add_request(pb, lt::aux::peer_connection::time_critical | lt::aux::peer_connection::busy)) {
-                    added[std::size_t(best)] = true;
-                    ++load[std::size_t(best)];
-                } else break;
+            if (!picker.is_requested(pb)) {
+                int const n = at < dup ? head_copies : 1;
+                for (int k = 0; k < n; ++k) if (!give(pb, pi, 0)) break;
+                continue;
+            }
+            if (at >= dup && at >= rescue) continue;
+            // On order already: who has it, and how soon the first of them should deliver.
+            int holders = 0;
+            double soonest = 1e18;
+            for (auto* p : *t) {
+                if (p->is_disconnecting()) continue;
+                double const e = eta_of(p, pb);
+                if (e < 0) continue;
+                ++holders;
+                soonest = std::min(soonest, e);
+            }
+            if (at < dup) {
+                for (int n = holders; n < head_copies; ++n) if (!give(pb, pi, 0)) break;
+            } else if (holders < 3 && slow_ms > 0 && soonest * 1000 > slow_ms) {
+                give(pb, pi, soonest);
             }
         }
         for (std::size_t i = 0; i < cands.size(); ++i) if (added[i]) cands[i]->send_block_requests();
@@ -362,7 +419,18 @@ Java_org_libtorrent4j_swig_RiptideExtra_requestSpan(JNIEnv*, jclass,
     auto* s = reinterpret_cast<lt::session_handle*>(ses);
     auto* h = reinterpret_cast<lt::torrent_handle*>(th);
     if (!s || !h) return;
-    request_span(*s, *h, piece, first, count, peers, dup);
+    request_span(*s, *h, piece, first, count, peers, dup, 2, 0, 0);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_libtorrent4j_swig_RiptideExtra_requestSpanFast(JNIEnv*, jclass,
+    jlong ses, jlong th, jint piece, jint first, jint count, jint peers, jint dup,
+    jint copies, jint rescue, jint slowMs)
+{
+    auto* s = reinterpret_cast<lt::session_handle*>(ses);
+    auto* h = reinterpret_cast<lt::torrent_handle*>(th);
+    if (!s || !h) return;
+    request_span(*s, *h, piece, first, count, peers, dup, copies, rescue, slowMs);
 }
 
 extern "C" JNIEXPORT void JNICALL

@@ -32,6 +32,17 @@ public final class RiptideExtra {
         requestSpan(session_handle.getCPtr(session), torrent_handle.getCPtr(handle), piece, first, count, peers, dup);
     }
 
+    private static native void requestSpanFast(long session, long handle, int piece, int first, int count, int peers, int dup, int copies, int rescue, int slowMs);
+
+    /**
+     * riptide.8: requestSpan, plus: the first [dup] blocks on order from [copies] peers in all (one
+     * more while no peer is fast yet), and of the first [rescue] blocks, one not expected for
+     * [slowMs] is also asked from a peer that should deliver it in under half that time.
+     */
+    public static void requestSpanFast(session_handle session, torrent_handle handle, int piece, int first, int count, int peers, int dup, int copies, int rescue, int slowMs) {
+        requestSpanFast(session_handle.getCPtr(session), torrent_handle.getCPtr(handle), piece, first, count, peers, dup, copies, rescue, slowMs);
+    }
+
     private static native void raceTcp(long session, long handle, int afterMs);
 
     /**
