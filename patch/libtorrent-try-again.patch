@@ -1,0 +1,25 @@
+diff --git a/src/torrent.cpp b/src/torrent.cpp
+index 6ab4d0d..4190bfc 100644
+--- a/src/torrent.cpp
++++ b/src/torrent.cpp
+@@ -1098,6 +1098,20 @@ bool is_downloading_state(int const st)
+ 
+ 		if (error.ec == boost::asio::error::operation_aborted) return;
+ 
++		// Riptide: "Try again" (EAGAIN/EINTR, seen writing the part file on Android) is momentary.
++		// The failed block was already handed back to the picker (peer_connection::on_disk_write_complete)
++		// and is downloaded again. Don't stop the torrent: that dropped every peer, and libtorrent
++		// won't redial them for min_reconnect_time (60 s), a minute of 0 peers mid-play.
++		if (error.ec == boost::system::errc::resource_unavailable_try_again
++			|| error.ec == boost::system::errc::operation_would_block
++			|| error.ec == boost::system::errc::interrupted)
++		{
++#ifndef TORRENT_DISABLE_LOGGING
++			if (should_log()) debug_log("riptide: disk error \"%s\" is momentary, carrying on", error.ec.message().c_str());
++#endif
++			return;
++		}
++
+ 		// notify the user of the error
+ 		if (alerts().should_post<file_error_alert>())
+ 			alerts().emplace_alert<file_error_alert>(error.ec

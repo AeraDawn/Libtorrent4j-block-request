@@ -34,8 +34,10 @@ Also in `RiptideExtra` (from 2.1.0-39-riptide.4 and .5):
   They stay wanted (peers stay unchoked, the torrent isn't finished), but only blocks asked for
   with the calls above come in. Used while a video's header and index are fetched. Empty clears.
 
-The one change inside libtorrent is `patch/libtorrent-exact-only.patch` (request_blocks.cpp: skip
-those pieces when picking blocks for a peer). Nothing else in libtorrent or libtorrent4j is changed.
+The changes inside libtorrent are `patch/libtorrent-exact-only.patch` (request_blocks.cpp: skip
+those pieces when picking blocks for a peer) and, from riptide.10, `patch/libtorrent-try-again.patch`
+(torrent.cpp: a momentary disk error, "Try again" or "Interrupted", no longer stops the torrent and
+drops its peers; the failed block is downloaded again). Nothing else in libtorrent or libtorrent4j is changed.
 
 - `patch/riptide_jni.cpp`: the native side, compiled into `libtorrent4j.so` / `libtorrent4j.dll`.
 - `patch/RiptideExtra.java`: the Java side, added to the libtorrent4j jar.
